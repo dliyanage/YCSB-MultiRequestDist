@@ -17,12 +17,38 @@
 
 package site.ycsb.workloads;
 
-import site.ycsb.*;
-import site.ycsb.generator.*;
-import site.ycsb.measurements.Measurements;
-
 import java.io.IOException;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Vector;
+
+import site.ycsb.ByteIterator;
+import site.ycsb.Client;
+import site.ycsb.DB;
+import site.ycsb.RandomByteIterator;
+import site.ycsb.Status;
+import site.ycsb.StringByteIterator;
+import site.ycsb.Utils;
+import site.ycsb.Workload;
+import site.ycsb.WorkloadException;
+import site.ycsb.generator.AcknowledgedCounterGenerator;
+import site.ycsb.generator.ConstantIntegerGenerator;
+import site.ycsb.generator.CounterGenerator;
+import site.ycsb.generator.DiscreteGenerator;
+import site.ycsb.generator.ExponentialGenerator;
+import site.ycsb.generator.HistogramGenerator;
+import site.ycsb.generator.HotspotIntegerGenerator;
+import site.ycsb.generator.NumberGenerator;
+import site.ycsb.generator.ScrambledZipfianGenerator;
+import site.ycsb.generator.SequentialGenerator;
+import site.ycsb.generator.SkewedLatestGenerator;
+import site.ycsb.generator.UniformLongGenerator;
+import site.ycsb.generator.ZipfianGenerator;
+import site.ycsb.measurements.Measurements;
 
 /**
  * The core benchmark scenario. Represents a set of clients doing simple CRUD operations. The
@@ -402,7 +428,7 @@ public class CoreWorkload extends Workload {
 
   protected NumberGenerator keysequence;
   protected DiscreteGenerator operationchooser;
-  protected NumberGenerator keychooser;
+  protected Map<String, NumberGenerator> keychoosers; // Map of operation name (e.g., "READ", "UPDATE") to keychooser
   protected NumberGenerator fieldchooser;
   protected AcknowledgedCounterGenerator transactioninsertkeysequence;
   protected NumberGenerator scanlength;
@@ -413,7 +439,7 @@ public class CoreWorkload extends Workload {
   protected int insertionRetryLimit;
   protected int insertionRetryInterval;
 
-  private Measurements measurements = Measurements.getMeasurements();
+  private final Measurements measurements = Measurements.getMeasurements();
   private long extendfieldcount;
 
   public static String buildKeyName(long keynum, int zeropadding, boolean orderedinserts) {
@@ -567,45 +593,45 @@ public class CoreWorkload extends Workload {
     operationchooser = createOperationGenerator(p);
 
     transactioninsertkeysequence = new AcknowledgedCounterGenerator(recordcount);
-    if (requestdistrib.compareTo("uniform") == 0) {
-      keychooser = new UniformLongGenerator(insertstart, insertstart + insertcount - 1);
-    } else if (requestdistrib.compareTo("exponential") == 0) {
-      double percentile = Double.parseDouble(p.getProperty(
-          ExponentialGenerator.EXPONENTIAL_PERCENTILE_PROPERTY,
-          ExponentialGenerator.EXPONENTIAL_PERCENTILE_DEFAULT));
-      double frac = Double.parseDouble(p.getProperty(
-          ExponentialGenerator.EXPONENTIAL_FRAC_PROPERTY,
-          ExponentialGenerator.EXPONENTIAL_FRAC_DEFAULT));
-      keychooser = new ExponentialGenerator(percentile, recordcount * frac);
-    } else if (requestdistrib.compareTo("sequential") == 0) {
-      keychooser = new SequentialGenerator(insertstart, insertstart + insertcount - 1);
-    } else if (requestdistrib.compareTo("zipfian") == 0) {
-      // it does this by generating a random "next key" in part by taking the modulus over the
-      // number of keys.
-      // If the number of keys changes, this would shift the modulus, and we don't want that to
-      // change which keys are popular so we'll actually construct the scrambled zipfian generator
-      // with a keyspace that is larger than exists at the beginning of the test. that is, we'll predict
-      // the number of inserts, and tell the scrambled zipfian generator the number of existing keys
-      // plus the number of predicted keys as the total keyspace. then, if the generator picks a key
-      // that hasn't been inserted yet, will just ignore it and pick another key. this way, the size of
-      // the keyspace doesn't change from the perspective of the scrambled zipfian generator
-      final double insertproportion = Double.parseDouble(
-          p.getProperty(INSERT_PROPORTION_PROPERTY, INSERT_PROPORTION_PROPERTY_DEFAULT));
-      int opcount = Integer.parseInt(p.getProperty(Client.OPERATION_COUNT_PROPERTY));
-      int expectednewkeys = (int) ((opcount) * insertproportion * 2.0); // 2 is fudge factor
-
-      keychooser = new ScrambledZipfianGenerator(insertstart, insertstart + insertcount + expectednewkeys);
-    } else if (requestdistrib.compareTo("latest") == 0) {
-      keychooser = new SkewedLatestGenerator(transactioninsertkeysequence);
-    } else if (requestdistrib.equals("hotspot")) {
-      double hotsetfraction =
-          Double.parseDouble(p.getProperty(HOTSPOT_DATA_FRACTION, HOTSPOT_DATA_FRACTION_DEFAULT));
-      double hotopnfraction =
-          Double.parseDouble(p.getProperty(HOTSPOT_OPN_FRACTION, HOTSPOT_OPN_FRACTION_DEFAULT));
-      keychooser = new HotspotIntegerGenerator(insertstart, insertstart + insertcount - 1,
-          hotsetfraction, hotopnfraction);
-    } else {
-      throw new WorkloadException("Unknown request distribution \"" + requestdistrib + "\"");
+    // Supported operations
+    String[] operations = {"READ", "UPDATE", "INSERT", "SCAN", "READMODIFYWRITE", "EXTEND"};
+    keychoosers = new HashMap<>();
+    for (String op : operations) {
+      String opKey = op.toLowerCase() + "requestdistribution";
+      String opDistrib = p.getProperty(opKey);
+      String distrib = (opDistrib != null) ? opDistrib : requestdistrib;
+      NumberGenerator chooser;
+      if (distrib.compareTo("uniform") == 0) {
+        chooser = new UniformLongGenerator(insertstart, insertstart + insertcount - 1);
+      } else if (distrib.compareTo("exponential") == 0) {
+        double percentile = Double.parseDouble(p.getProperty(
+            ExponentialGenerator.EXPONENTIAL_PERCENTILE_PROPERTY,
+            ExponentialGenerator.EXPONENTIAL_PERCENTILE_DEFAULT));
+        double frac = Double.parseDouble(p.getProperty(
+            ExponentialGenerator.EXPONENTIAL_FRAC_PROPERTY,
+            ExponentialGenerator.EXPONENTIAL_FRAC_DEFAULT));
+        chooser = new ExponentialGenerator(percentile, recordcount * frac);
+      } else if (distrib.compareTo("sequential") == 0) {
+        chooser = new SequentialGenerator(insertstart, insertstart + insertcount - 1);
+      } else if (distrib.compareTo("zipfian") == 0) {
+        final double insertproportion = Double.parseDouble(
+            p.getProperty(INSERT_PROPORTION_PROPERTY, INSERT_PROPORTION_PROPERTY_DEFAULT));
+        int opcount = Integer.parseInt(p.getProperty(Client.OPERATION_COUNT_PROPERTY));
+        int expectednewkeys = (int) ((opcount) * insertproportion * 2.0);
+        chooser = new ScrambledZipfianGenerator(insertstart, insertstart + insertcount + expectednewkeys);
+      } else if (distrib.compareTo("latest") == 0) {
+        chooser = new SkewedLatestGenerator(transactioninsertkeysequence);
+      } else if (distrib.equals("hotspot")) {
+        double hotsetfraction =
+            Double.parseDouble(p.getProperty(HOTSPOT_DATA_FRACTION, HOTSPOT_DATA_FRACTION_DEFAULT));
+        double hotopnfraction =
+            Double.parseDouble(p.getProperty(HOTSPOT_OPN_FRACTION, HOTSPOT_OPN_FRACTION_DEFAULT));
+        chooser = new HotspotIntegerGenerator(insertstart, insertstart + insertcount - 1,
+            hotsetfraction, hotopnfraction);
+      } else {
+        throw new WorkloadException("Unknown request distribution '" + distrib + "' for operation '" + op + "'");
+      }
+      keychoosers.put(op, chooser);
     }
 
     fieldchooser = new UniformLongGenerator(0, fieldcount - 1);
@@ -824,7 +850,11 @@ public class CoreWorkload extends Workload {
     measurements.reportStatus("VERIFY", verifyStatus);
   }
 
-  long nextKeynum() {
+  long nextKeynum(String operation) {
+    NumberGenerator keychooser = keychoosers.get(operation);
+    if (keychooser == null) {
+      throw new IllegalStateException("No keychooser configured for operation: " + operation);
+    }
     long keynum;
     if (keychooser instanceof ExponentialGenerator) {
       do {
@@ -840,7 +870,7 @@ public class CoreWorkload extends Workload {
 
   public void doTransactionRead(DB db) {
     // choose a random key
-    long keynum = nextKeynum();
+    long keynum = nextKeynum("READ");
 
     String keyname = CoreWorkload.buildKeyName(keynum, zeropadding, orderedinserts);
 
@@ -850,14 +880,14 @@ public class CoreWorkload extends Workload {
       // read a random field
       String fieldname = fieldnames.get(fieldchooser.nextValue().intValue());
 
-      fields = new HashSet<String>();
+      fields = new HashSet<>();
       fields.add(fieldname);
     } else if (dataintegrity || readallfieldsbyname) {
       // pass the full field list if dataintegrity is on for verification
-      fields = new HashSet<String>(fieldnames);
+      fields = new HashSet<>(fieldnames);
     }
 
-    HashMap<String, ByteIterator> cells = new HashMap<String, ByteIterator>();
+    HashMap<String, ByteIterator> cells = new HashMap<>();
     db.read(table, keyname, fields, cells);
 
     if (dataintegrity) {
@@ -867,7 +897,7 @@ public class CoreWorkload extends Workload {
 
   public void doTransactionReadModifyWrite(DB db) {
     // choose a random key
-    long keynum = nextKeynum();
+    long keynum = nextKeynum("READMODIFYWRITE");
 
     String keyname = CoreWorkload.buildKeyName(keynum, zeropadding, orderedinserts);
 
@@ -877,7 +907,7 @@ public class CoreWorkload extends Workload {
       // read a random field
       String fieldname = fieldnames.get(fieldchooser.nextValue().intValue());
 
-      fields = new HashSet<String>();
+      fields = new HashSet<>();
       fields.add(fieldname);
     }
 
@@ -893,7 +923,7 @@ public class CoreWorkload extends Workload {
 
     // do the transaction
 
-    HashMap<String, ByteIterator> cells = new HashMap<String, ByteIterator>();
+    HashMap<String, ByteIterator> cells = new HashMap<>();
 
 
     long ist = measurements.getIntendedStartTimeNs();
@@ -914,7 +944,7 @@ public class CoreWorkload extends Workload {
 
   public void doTransactionScan(DB db) {
     // choose a random key
-    long keynum = nextKeynum();
+    long keynum = nextKeynum("SCAN");
 
     String startkeyname = CoreWorkload.buildKeyName(keynum, zeropadding, orderedinserts);
 
@@ -927,16 +957,16 @@ public class CoreWorkload extends Workload {
       // read a random field
       String fieldname = fieldnames.get(fieldchooser.nextValue().intValue());
 
-      fields = new HashSet<String>();
+      fields = new HashSet<>();
       fields.add(fieldname);
     }
 
-    db.scan(table, startkeyname, len, fields, new Vector<HashMap<String, ByteIterator>>());
+    db.scan(table, startkeyname, len, fields, new Vector<>());
   }
 
   public void doTransactionUpdate(DB db) {
     // choose a random key
-    long keynum = nextKeynum();
+    long keynum = nextKeynum("UPDATE");
 
     String keyname = CoreWorkload.buildKeyName(keynum, zeropadding, orderedinserts);
 
@@ -955,7 +985,7 @@ public class CoreWorkload extends Workload {
 
   public void doTransactionExtend(DB db) {
     // choose a random key
-    long keynum = nextKeynum();
+    long keynum = nextKeynum("EXTEND");
 
     String keyname = CoreWorkload.buildKeyName(keynum, zeropadding, orderedinserts);
 
