@@ -698,13 +698,13 @@ public class CoreWorkload extends Workload {
    * The field to leave out is specified by the "leaveoutfield" property in the workload configuration.
    * If leaveoutfield is "none", this method should not be used.
    */
-  private HashMap<String, ByteIterator> buildSingleValueExtendLeaveOutField(String key, String leaveoutfield) {
+  private HashMap<String, ByteIterator> buildSingleValueExtendLeaveOutField(String key, String leaveOutFieldName) {
     HashMap<String, ByteIterator> value = new HashMap<>();
 
-    // Build a list of fieldnames excluding the leaveoutfield
+    // Build a list of fieldnames excluding the leaveOutFieldName
     List<String> filteredFields = new ArrayList<>();
     for (String field : fieldnames) {
-      if (!leaveoutfield.equals(field)) {
+      if (!leaveOutFieldName.equals(field)) {
         filteredFields.add(field);
       }
     }
