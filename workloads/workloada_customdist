@@ -43,3 +43,4 @@ insertrequestdistribution=uniform
 
 fieldlength=100
 extendfieldlength=100
+leaveoutfield="field10"

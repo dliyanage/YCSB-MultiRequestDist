@@ -120,6 +120,9 @@ public class CoreWorkload extends Workload {
   // Field names list for extending the data fields
   private List<String> extendfieldnames;
 
+  // Field names list for extending the data fields while leaving out one field
+  private String leaveoutfield = "none";
+
   /**
    * The name of the property for the field length distribution. Options are "uniform", "zipfian"
    * (favouring short records), "constant", and "histogram".
@@ -649,6 +652,7 @@ public class CoreWorkload extends Workload {
         INSERTION_RETRY_LIMIT, INSERTION_RETRY_LIMIT_DEFAULT));
     insertionRetryInterval = Integer.parseInt(p.getProperty(
         INSERTION_RETRY_INTERVAL, INSERTION_RETRY_INTERVAL_DEFAULT));
+    leaveoutfield = p.getProperty("leaveoutfield", "none");
   }
 
   /**
@@ -682,6 +686,36 @@ public class CoreWorkload extends Workload {
       data = new StringByteIterator(buildDeterministicValue(key, fieldkey));
     } else {
       // fill with random data
+      data = new RandomByteIterator(extendfieldlengthgenerator.nextValue().longValue());
+    }
+    value.put(fieldkey, data);
+
+    return value;
+  }
+
+  /**
+   * Builds a value for a randomly chosen field while extending, leaving out the specified field.
+   * The field to leave out is specified by the "leaveoutfield" property in the workload configuration.
+   * If leaveoutfield is "none", this method should not be used.
+   */
+  private HashMap<String, ByteIterator> buildSingleValueExtendLeaveOutField(String key, String leaveoutfield) {
+    HashMap<String, ByteIterator> value = new HashMap<>();
+
+    // Build a list of fieldnames excluding the leaveoutfield
+    List<String> filteredFields = new ArrayList<>();
+    for (String field : fieldnames) {
+      if (!leaveoutfield.equals(field)) {
+        filteredFields.add(field);
+      }
+    }
+
+    // Select a random field from the filtered list
+    String fieldkey = filteredFields.get((int)(Math.random() * filteredFields.size()));
+
+    ByteIterator data;
+    if (dataintegrity) {
+      data = new StringByteIterator(buildDeterministicValue(key, fieldkey));
+    } else {
       data = new RandomByteIterator(extendfieldlengthgenerator.nextValue().longValue());
     }
     value.put(fieldkey, data);
@@ -996,7 +1030,11 @@ public class CoreWorkload extends Workload {
       values = buildValuesExtend(keyname);
     } else {
       // update a random field
-      values = buildSingleValueExtend(keyname);
+      if (!"none".equals(leaveoutfield)) {
+        values = buildSingleValueExtendLeaveOutField(keyname, leaveoutfield);
+      } else {
+        values = buildSingleValueExtend(keyname);
+      }
     }
     
     db.extend(table, keyname, values, maxfieldlength);
